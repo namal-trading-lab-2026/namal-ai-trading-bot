@@ -16,7 +16,7 @@ st.warning("DEMO ONLY — No real trades or real money orders.")
 
 @st.cache_data(ttl=30)
 def get_market_data(symbol, interval):
-    url = "https://api.binance.com/api/v3/klines"
+    url =url = "https://data-api.binance.vision/api/v3/klines"
 
     params = {
         "symbol": symbol,
