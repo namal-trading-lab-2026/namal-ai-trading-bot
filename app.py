@@ -826,19 +826,81 @@ c4.metric("Signal", analysis["signal"])
 # =========================================================
 # 14. MARKET CHART
 # =========================================================
+
+# =========================================================
+# 14. MARKET CHART
+# =========================================================
+
+st.subheader("Market Chart")
+
+chart_count = st.selectbox(
+    "Chart Candles",
+    [50, 100, 200],
+    index=1,
+    key="chart_candle_count"
+)
+
+chart_data = market.tail(chart_count).copy()
+
 fig = go.Figure()
+
+fig.add_trace(go.Candlestick(
+    x=chart_data["time"],
+    open=chart_data["open"],
+    high=chart_data["high"],
+    low=chart_data["low"],
+    close=chart_data["close"],
+    name="Candles"
+))
+
+fig.add_trace(go.Scatter(
+    x=chart_data["time"],
+    y=chart_data["ema20"],
+    name="EMA 20",
+    mode="lines"
+))
+
+fig.add_trace(go.Scatter(
+    x=chart_data["time"],
+    y=chart_data["ema50"],
+    name="EMA 50",
+    mode="lines"
+))
+
+sw_high = chart_data.dropna(subset=["swing_high"])
+sw_low = chart_data.dropna(subset=["swing_low"])
+
+if not sw_high.empty:
+    fig.add_trace(go.Scatter(
+        x=sw_high["time"],
+        y=sw_high["swing_high"],
+        name="Swing High",
+        mode="markers",
+        marker=dict(symbol="triangle-down", size=9)
+    ))
+
+if not sw_low.empty:
+    fig.add_trace(go.Scatter(
+        x=sw_low["time"],
+        y=sw_low["swing_low"],
+        name="Swing Low",
+        mode="markers",
+        marker=dict(symbol="triangle-up", size=9)
+    ))
+
 fig.update_layout(
     height=550,
     autosize=True,
     dragmode="pan",
     hovermode="x unified",
-    margin=dict(l=10, r=10, t=35, b=35),
+    xaxis_rangeslider_visible=False,
+    margin=dict(l=10, r=10, t=40, b=30),
     legend=dict(orientation="h", y=1.08),
     xaxis=dict(
-        rangeslider=dict(visible=False),
         range=[
             chart_data["time"].iloc[0],
-            chart_data["time"].iloc[-1] + pd.Timedelta(active_interval)
+            chart_data["time"].iloc[-1]
+            + pd.Timedelta(active_interval)
         ],
         automargin=True
     ),
@@ -849,6 +911,16 @@ fig.update_layout(
     )
 )
 
+st.plotly_chart(
+    fig,
+    use_container_width=True,
+    config={
+        "responsive": True,
+        "displayModeBar": True,
+        "displaylogo": False
+    },
+    key="namal_market_chart"
+)
 
 # =========================================================
 # 15. SIGNAL EXPLANATION
