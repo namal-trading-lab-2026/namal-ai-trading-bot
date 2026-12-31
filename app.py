@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import requests
@@ -25,7 +24,6 @@ BINANCE_URL = "https://data-api.binance.vision/api/v3/klines"
 
 @st.cache_data(ttl=30, show_spinner=False)
 def get_market_data(symbol, interval, limit=500):
-
     params = {
         "symbol": symbol,
         "interval": interval,
@@ -37,9 +35,7 @@ def get_market_data(symbol, interval, limit=500):
         params=params,
         timeout=15
     )
-
     response.raise_for_status()
-
     raw = response.json()
 
     if not isinstance(raw, list):
@@ -61,11 +57,7 @@ def get_market_data(symbol, interval, limit=500):
         "open", "high", "low", "close",
         "volume", "open_time", "close_time"
     ]:
-
-        df[col] = pd.to_numeric(
-            df[col],
-            errors="coerce"
-        )
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df["time"] = pd.to_datetime(
         df["open_time"],
@@ -76,20 +68,14 @@ def get_market_data(symbol, interval, limit=500):
 
     df = df.dropna(
         subset=[
-            "time", "open", "high",
-            "low", "close", "volume",
-            "close_time"
+            "time", "open", "high", "low",
+            "close", "volume", "close_time"
         ]
     ).copy()
 
     # Only fully closed candles.
-    now_ms = int(
-        pd.Timestamp.now(tz="UTC").timestamp() * 1000
-    )
-
-    df = df[
-        df["close_time"] < now_ms
-    ].copy()
+    now_ms = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)
+    df = df[df["close_time"] < now_ms].copy()
 
     # Remove invalid OHLC candles.
     df = df[
@@ -104,18 +90,11 @@ def get_market_data(symbol, interval, limit=500):
     ].copy()
 
     df = df.sort_values("open_time")
-
-    df = df.drop_duplicates(
-        subset=["open_time"],
-        keep="last"
-    )
-
+    df = df.drop_duplicates(subset=["open_time"], keep="last")
     df = df.reset_index(drop=True)
 
     if len(df) < 60:
-        raise ValueError(
-            "Not enough valid closed candles."
-        )
+        raise ValueError("Not enough valid closed candles.")
 
     return df
 
@@ -125,10 +104,8 @@ def get_market_data(symbol, interval, limit=500):
 # =========================================================
 
 def add_indicators(df):
-
     out = df.copy()
 
-    # EMA
     out["ema20"] = out["close"].ewm(
         span=20,
         adjust=False
@@ -141,57 +118,32 @@ def add_indicators(df):
 
     # RSI - Wilder's method
     delta = out["close"].diff()
-
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
 
-    avg_gain = pd.Series(
-        np.nan,
-        index=out.index,
-        dtype=float
-    )
-
-    avg_loss = pd.Series(
-        np.nan,
-        index=out.index,
-        dtype=float
-    )
+    avg_gain = pd.Series(np.nan, index=out.index, dtype=float)
+    avg_loss = pd.Series(np.nan, index=out.index, dtype=float)
 
     if len(out) >= 15:
-
         avg_gain.iloc[14] = gain.iloc[1:15].mean()
-
         avg_loss.iloc[14] = loss.iloc[1:15].mean()
 
         for i in range(15, len(out)):
-
             avg_gain.iloc[i] = (
-                avg_gain.iloc[i - 1] * 13
-                + gain.iloc[i]
+                avg_gain.iloc[i - 1] * 13 + gain.iloc[i]
             ) / 14
-
             avg_loss.iloc[i] = (
-                avg_loss.iloc[i - 1] * 13
-                + loss.iloc[i]
+                avg_loss.iloc[i - 1] * 13 + loss.iloc[i]
             ) / 14
 
     rs = avg_gain / avg_loss.replace(0, np.nan)
-
     out["rsi"] = 100 - (100 / (1 + rs))
 
-    out.loc[
-        (avg_loss == 0) & (avg_gain > 0),
-        "rsi"
-    ] = 100
-
-    out.loc[
-        (avg_loss == 0) & (avg_gain == 0),
-        "rsi"
-    ] = 50
+    out.loc[(avg_loss == 0) & (avg_gain > 0), "rsi"] = 100
+    out.loc[(avg_loss == 0) & (avg_gain == 0), "rsi"] = 50
 
     # ATR - Wilder's method
     prev_close = out["close"].shift(1)
-
     tr = pd.concat(
         [
             out["high"] - out["low"],
@@ -204,15 +156,11 @@ def add_indicators(df):
     out["atr"] = np.nan
 
     if len(out) >= 14:
-
-        # First 14 true ranges.
         out.loc[13, "atr"] = tr.iloc[:14].mean()
 
         for i in range(14, len(out)):
-
             out.loc[i, "atr"] = (
-                out.loc[i - 1, "atr"] * 13
-                + tr.iloc[i]
+                out.loc[i - 1, "atr"] * 13 + tr.iloc[i]
             ) / 14
 
     return out
@@ -224,144 +172,129 @@ def add_indicators(df):
 # =========================================================
 
 def add_structure(df, pivot_len=3):
+    """
+    Confirmed-pivot structure model.
 
-    if pivot_len < 1:
-        raise ValueError("pivot_len must be positive.")
+    A pivot at candle k is only known after pivot_len candles
+    to its right have closed. It is drawn on candle k for chart
+    readability, but becomes usable as a structure level only
+    on its confirmation candle.
+
+    Breaks are evaluated against levels confirmed BEFORE the
+    current candle. If one candle closes beyond both active
+    sides, the break is treated as ambiguous and no BOS/CHoCH
+    is emitted for that candle.
+    """
+    if not isinstance(pivot_len, int) or pivot_len < 1:
+        raise ValueError("pivot_len must be a positive integer.")
+
+    required = {"high", "low", "close"}
+    missing = required.difference(df.columns)
+    if missing:
+        raise ValueError(f"Missing Market Structure columns: {sorted(missing)}")
 
     out = df.copy()
-
     n = len(out)
 
     out["swing_high"] = np.nan
     out["swing_low"] = np.nan
-
     out["bos"] = ""
     out["choch"] = ""
     out["liquidity_sweep"] = ""
 
-    high_vals = out["high"].to_numpy()
-    low_vals = out["low"].to_numpy()
-    close_vals = out["close"].to_numpy()
+    high_vals = pd.to_numeric(out["high"], errors="coerce").to_numpy(dtype=float)
+    low_vals = pd.to_numeric(out["low"], errors="coerce").to_numpy(dtype=float)
+    close_vals = pd.to_numeric(out["close"], errors="coerce").to_numpy(dtype=float)
 
     last_high = np.nan
     last_low = np.nan
-
     trend = "unknown"
 
     for i in range(n):
+        current_high = high_vals[i]
+        current_low = low_vals[i]
+        current_close = close_vals[i]
 
-        # A. Liquidity sweep
-        # Use previously confirmed swing levels only.
+        if not (
+            np.isfinite(current_high)
+            and np.isfinite(current_low)
+            and np.isfinite(current_close)
+        ):
+            continue
 
-        if not np.isnan(last_high):
+        # A. Evaluate sweep and break against previously confirmed levels.
+        high_sweep = (
+            np.isfinite(last_high)
+            and current_high > last_high
+            and current_close < last_high
+        )
+        low_sweep = (
+            np.isfinite(last_low)
+            and current_low < last_low
+            and current_close > last_low
+        )
 
-            if (
-                high_vals[i] > last_high
-                and close_vals[i] < last_high
-            ):
+        sweep_labels = []
+        if high_sweep:
+            sweep_labels.append("High sweep")
+        if low_sweep:
+            sweep_labels.append("Low sweep")
+        if sweep_labels:
+            out.at[out.index[i], "liquidity_sweep"] = " + ".join(sweep_labels)
 
-                out.at[
-                    i, "liquidity_sweep"
-                ] = "High sweep"
+        break_up = np.isfinite(last_high) and current_close > last_high
+        break_down = np.isfinite(last_low) and current_close < last_low
 
-        if not np.isnan(last_low):
+        if break_up and break_down:
+            # Both sides broken by one candle: direction is ambiguous.
+            # Do not manufacture a directional BOS/CHoCH.
+            pass
+        elif break_up:
+            if trend == "down":
+                out.at[out.index[i], "choch"] = "Bullish CHoCH"
+            else:
+                out.at[out.index[i], "bos"] = "Bullish BOS"
+            trend = "up"
+            last_high = np.nan
+        elif break_down:
+            if trend == "up":
+                out.at[out.index[i], "choch"] = "Bearish CHoCH"
+            else:
+                out.at[out.index[i], "bos"] = "Bearish BOS"
+            trend = "down"
+            last_low = np.nan
 
-            if (
-                low_vals[i] < last_low
-                and close_vals[i] > last_low
-            ):
-
-                out.at[
-                    i, "liquidity_sweep"
-                ] = "Low sweep"
-
-        # B. Confirm pivot after right-side candles.
-
+        # B. Confirm pivots only AFTER evaluating current candle's breaks.
+        # The pivot candidate is pivot_len candles behind the current candle.
         candidate = i - pivot_len
 
-        if candidate >= pivot_len:
-
-            left_h = high_vals[
-                candidate - pivot_len:candidate
-            ]
-
-            right_h = high_vals[
-                candidate + 1:candidate + pivot_len + 1
-            ]
-
-            left_l = low_vals[
-                candidate - pivot_len:candidate
-            ]
-
-            right_l = low_vals[
-                candidate + 1:candidate + pivot_len + 1
-            ]
+        if candidate >= pivot_len and i + 1 <= n:
+            left_h = high_vals[candidate - pivot_len:candidate]
+            right_h = high_vals[candidate + 1:candidate + pivot_len + 1]
+            left_l = low_vals[candidate - pivot_len:candidate]
+            right_l = low_vals[candidate + 1:candidate + pivot_len + 1]
 
             if (
-                len(right_h) == pivot_len
+                len(left_h) == pivot_len
+                and len(right_h) == pivot_len
+                and np.all(np.isfinite(left_h))
+                and np.all(np.isfinite(right_h))
                 and high_vals[candidate] > np.max(left_h)
                 and high_vals[candidate] >= np.max(right_h)
             ):
-
-                out.at[
-                    candidate, "swing_high"
-                ] = high_vals[candidate]
-
+                out.at[out.index[candidate], "swing_high"] = high_vals[candidate]
                 last_high = high_vals[candidate]
 
             if (
-                len(right_l) == pivot_len
+                len(left_l) == pivot_len
+                and len(right_l) == pivot_len
+                and np.all(np.isfinite(left_l))
+                and np.all(np.isfinite(right_l))
                 and low_vals[candidate] < np.min(left_l)
                 and low_vals[candidate] <= np.min(right_l)
             ):
-
-                out.at[
-                    candidate, "swing_low"
-                ] = low_vals[candidate]
-
+                out.at[out.index[candidate], "swing_low"] = low_vals[candidate]
                 last_low = low_vals[candidate]
-
-        # C. BOS / CHoCH
-
-        if (
-            not np.isnan(last_high)
-            and close_vals[i] > last_high
-        ):
-
-            if trend == "down":
-
-                out.at[
-                    i, "choch"
-                ] = "Bullish CHoCH"
-
-            else:
-
-                out.at[
-                    i, "bos"
-                ] = "Bullish BOS"
-
-            trend = "up"
-            last_high = np.nan
-
-        elif (
-            not np.isnan(last_low)
-            and close_vals[i] < last_low
-        ):
-
-            if trend == "up":
-
-                out.at[
-                    i, "choch"
-                ] = "Bearish CHoCH"
-
-            else:
-
-                out.at[
-                    i, "bos"
-                ] = "Bearish BOS"
-
-            trend = "down"
-            last_low = np.nan
 
     return out
 
@@ -371,40 +304,20 @@ def add_structure(df, pivot_len=3):
 # =========================================================
 
 def add_fvg(df):
-
     out = df.copy()
-
     out["fvg"] = ""
     out["fvg_low"] = np.nan
     out["fvg_high"] = np.nan
 
     for i in range(2, len(out)):
-
-        # Bullish FVG
         if out.at[i, "low"] > out.at[i - 2, "high"]:
-
             out.at[i, "fvg"] = "Bullish FVG"
-
-            out.at[i, "fvg_low"] = out.at[
-                i - 2, "high"
-            ]
-
-            out.at[i, "fvg_high"] = out.at[
-                i, "low"
-            ]
-
-        # Bearish FVG
+            out.at[i, "fvg_low"] = out.at[i - 2, "high"]
+            out.at[i, "fvg_high"] = out.at[i, "low"]
         elif out.at[i, "high"] < out.at[i - 2, "low"]:
-
             out.at[i, "fvg"] = "Bearish FVG"
-
-            out.at[i, "fvg_low"] = out.at[
-                i, "high"
-            ]
-
-            out.at[i, "fvg_high"] = out.at[
-                i - 2, "low"
-            ]
+            out.at[i, "fvg_low"] = out.at[i, "high"]
+            out.at[i, "fvg_high"] = out.at[i - 2, "low"]
 
     return out
 
@@ -414,55 +327,22 @@ def add_fvg(df):
 # =========================================================
 
 def add_order_block_hint(df):
-
     out = df.copy()
-
     out["order_block_hint"] = ""
 
     for i in range(1, len(out)):
-
-        event = (
-            str(out.at[i, "bos"])
-            + " "
-            + str(out.at[i, "choch"])
-        )
+        event = str(out.at[i, "bos"]) + " " + str(out.at[i, "choch"])
 
         if "Bullish" in event:
-
-            for j in range(
-                i - 1,
-                max(-1, i - 6),
-                -1
-            ):
-
-                if (
-                    out.at[j, "close"]
-                    < out.at[j, "open"]
-                ):
-
-                    out.at[
-                        j, "order_block_hint"
-                    ] = "Possible bullish OB"
-
+            for j in range(i - 1, max(-1, i - 6), -1):
+                if out.at[j, "close"] < out.at[j, "open"]:
+                    out.at[j, "order_block_hint"] = "Possible bullish OB"
                     break
 
         elif "Bearish" in event:
-
-            for j in range(
-                i - 1,
-                max(-1, i - 6),
-                -1
-            ):
-
-                if (
-                    out.at[j, "close"]
-                    > out.at[j, "open"]
-                ):
-
-                    out.at[
-                        j, "order_block_hint"
-                    ] = "Possible bearish OB"
-
+            for j in range(i - 1, max(-1, i - 6), -1):
+                if out.at[j, "close"] > out.at[j, "open"]:
+                    out.at[j, "order_block_hint"] = "Possible bearish OB"
                     break
 
     return out
@@ -473,25 +353,17 @@ def add_order_block_hint(df):
 # =========================================================
 
 def analyze_latest(df):
-
     last = df.iloc[-1]
 
-    required = [
-        "close", "ema20", "ema50",
-        "rsi", "atr"
-    ]
-
+    required = ["close", "ema20", "ema50", "rsi", "atr"]
     for col in required:
-
         if not np.isfinite(last[col]):
-
             return {
                 "signal": "WAIT",
                 "reason": "Indicator දත්ත ප්‍රමාණවත් නැහැ."
             }
 
     if last["close"] <= 0 or last["atr"] <= 0:
-
         return {
             "signal": "WAIT",
             "reason": "මිල හෝ ATR දත්ත නිවැරදි නැහැ."
@@ -501,138 +373,74 @@ def analyze_latest(df):
         last["bos"] == "Bullish BOS"
         or last["choch"] == "Bullish CHoCH"
     )
-
     bearish_structure = (
         last["bos"] == "Bearish BOS"
         or last["choch"] == "Bearish CHoCH"
     )
-
-    bullish_sweep = (
-        last["liquidity_sweep"] == "Low sweep"
-    )
-
-    bearish_sweep = (
-        last["liquidity_sweep"] == "High sweep"
-    )
+    bullish_sweep = last["liquidity_sweep"] == "Low sweep"
+    bearish_sweep = last["liquidity_sweep"] == "High sweep"
 
     buy_conditions = [
-
         last["close"] > last["ema20"] > last["ema50"],
-
         50 <= last["rsi"] <= 68,
-
         bullish_structure or bullish_sweep
-
     ]
-
     sell_conditions = [
-
         last["close"] < last["ema20"] < last["ema50"],
-
         32 <= last["rsi"] <= 50,
-
         bearish_structure or bearish_sweep
-
     ]
-
-    # BUY
 
     if all(buy_conditions):
-
         entry = float(last["close"])
+        recent_lows = df["swing_low"].dropna().tail(3)
 
-        recent_lows = (
-            df["swing_low"]
-            .dropna()
-            .tail(3)
+        structural_sl = (
+            float(recent_lows.min())
+            if len(recent_lows)
+            else entry - 1.5 * float(last["atr"])
         )
-
-        if len(recent_lows):
-
-            structural_sl = float(
-                recent_lows.min()
-            )
-
-        else:
-
-            structural_sl = (
-                entry - 1.5 * float(last["atr"])
-            )
-
-        sl = min(
-            structural_sl,
-            entry - 0.5 * float(last["atr"])
-        )
-
+        sl = min(structural_sl, entry - 0.5 * float(last["atr"]))
         risk = entry - sl
 
         if not np.isfinite(risk) or risk <= 0:
-
             return {
                 "signal": "WAIT",
                 "reason": "BUY Stop Loss ගණනය නිවැරදි නැහැ."
             }
 
         tp = entry + 1.5 * risk
-
         return {
             "signal": "BUY",
-            "reason": (
-                "EMA trend + RSI zone + "
-                "Bullish structure / sweep එකඟයි."
-            ),
+            "reason": "EMA trend + RSI zone + Bullish structure / sweep එකඟයි.",
             "entry": entry,
             "sl": sl,
             "tp": tp,
             "rr": 1.5
         }
 
-    # SELL
-
     if all(sell_conditions):
-
         entry = float(last["close"])
+        recent_highs = df["swing_high"].dropna().tail(3)
 
-        recent_highs = (
-            df["swing_high"]
-            .dropna()
-            .tail(3)
+        structural_sl = (
+            float(recent_highs.max())
+            if len(recent_highs)
+            else entry + 1.5 * float(last["atr"])
         )
-
-        if len(recent_highs):
-
-            structural_sl = float(
-                recent_highs.max()
-            )
-
-        else:
-
-            structural_sl = (
-                entry + 1.5 * float(last["atr"])
-            )
-
-        sl = max(
-            structural_sl,
-            entry + 0.5 * float(last["atr"])
-        )
-
+        sl = max(structural_sl, entry + 0.5 * float(last["atr"]))
         risk = sl - entry
 
         if not np.isfinite(risk) or risk <= 0:
-
             return {
                 "signal": "WAIT",
                 "reason": "SELL Stop Loss ගණනය නිවැරදි නැහැ."
             }
 
         tp = entry - 1.5 * risk
-
         return {
             "signal": "SELL",
-            "reason": (
-                "EMA trend + RSI zone + "
-                "Bearish structure / sweep එකඟයි."
-            ),
+            "reason": "EMA trend + RSI zone + Bearish structure / sweep එකඟයි.",
             "entry": entry,
             "sl": sl,
             "tp": tp,
@@ -653,36 +461,42 @@ def analyze_latest(df):
 # =========================================================
 
 def simple_backtest(df, fee_pct=0.0004):
-
     """
     EMA / RSI illustrative backtest.
 
-    Signal: Previous candle close.
+    Signal: Previous fully closed candle.
     Entry: Current candle open.
-
-    Exit: Current candle close.
-
-    ATR: Fixed at entry.
-
-    IMPORTANT:
-    After an exit, another entry is NOT allowed
-    on the same candle.
-
-    This is a candle-close model.
-    It does not simulate intrabar fills.
+    Protective exits: Current candle OHLC (intrabar range).
+    If SL and TP are both touched in one candle, SL is assumed first
+    (conservative assumption).
+    If price gaps through SL/TP at candle open, fill at the open.
+    No same-candle re-entry after any exit.
+    No leverage, spread, slippage or funding simulation.
     """
 
-    data = df.dropna(
-        subset=[
-            "ema20",
-            "ema50",
-            "rsi",
-            "atr"
-        ]
-    ).copy()
+    if not np.isfinite(fee_pct) or fee_pct < 0 or fee_pct >= 1:
+        raise ValueError("Fee must be finite and between 0 and 1.")
+
+    required = [
+        "open", "high", "low", "close",
+        "ema20", "ema50", "rsi", "atr"
+    ]
+    missing = set(required).difference(df.columns)
+    if missing:
+        raise ValueError(f"Backtest missing columns: {sorted(missing)}")
+
+    data = df.copy()
+    for col in required:
+        data[col] = pd.to_numeric(data[col], errors="coerce")
+
+    data = data.dropna(subset=required).copy()
+    data = data[
+        (data["open"] > 0)
+        & (data["high"] >= data["low"])
+        & (data["atr"] > 0)
+    ].copy()
 
     if len(data) < 2:
-
         return {
             "count": 0,
             "win_rate": 0.0,
@@ -690,148 +504,123 @@ def simple_backtest(df, fee_pct=0.0004):
             "avg_return": 0.0
         }
 
-    if (
-        not np.isfinite(fee_pct)
-        or fee_pct < 0
-        or fee_pct >= 1
-    ):
-
-        raise ValueError(
-            "Fee must be finite and between 0 and 1."
-        )
-
     position = 0
-
     entry = 0.0
     entry_atr = 0.0
-
     trades = []
 
-    for i in range(1, len(data)):
+    def net_trade_return(side, entry_price, exit_price):
+        # Fee charged on entry and exit notionals; no leverage.
+        if side == 1:
+            gross = (exit_price - entry_price) / entry_price
+        else:
+            gross = (entry_price - exit_price) / entry_price
 
+        fee_cost = fee_pct * (1.0 + exit_price / entry_price)
+        return gross - fee_cost
+
+    def protective_exit(side, row, entry_price, atr_value):
+        stop = (
+            entry_price - 1.5 * atr_value
+            if side == 1
+            else entry_price + 1.5 * atr_value
+        )
+        target = (
+            entry_price + 2.25 * atr_value
+            if side == 1
+            else entry_price - 2.25 * atr_value
+        )
+
+        bar_open = float(row["open"])
+        bar_high = float(row["high"])
+        bar_low = float(row["low"])
+
+        if side == 1:
+            # Gap-through handling at the candle open.
+            if bar_open <= stop:
+                return bar_open, "stop_gap"
+            if bar_open >= target:
+                return bar_open, "target_gap"
+
+            stop_hit = bar_low <= stop
+            target_hit = bar_high >= target
+
+            if stop_hit and target_hit:
+                return stop, "both_hit_stop_first"
+            if stop_hit:
+                return stop, "stop"
+            if target_hit:
+                return target, "target"
+
+        else:
+            if bar_open >= stop:
+                return bar_open, "stop_gap"
+            if bar_open <= target:
+                return bar_open, "target_gap"
+
+            stop_hit = bar_high >= stop
+            target_hit = bar_low <= target
+
+            if stop_hit and target_hit:
+                return stop, "both_hit_stop_first"
+            if stop_hit:
+                return stop, "stop"
+            if target_hit:
+                return target, "target"
+
+        return None, None
+
+    for i in range(1, len(data)):
         previous = data.iloc[i - 1]
         row = data.iloc[i]
-
-        # Critical same-candle protection.
         exited_this_bar = False
 
-        # -------------------------------------------------
-        # A. Manage existing LONG position
-        # -------------------------------------------------
-
-        if position == 1:
-
-            stop_price = (
-                entry - 1.5 * entry_atr
+        # A. Manage an existing position first.
+        if position != 0:
+            exit_price, exit_reason = protective_exit(
+                position, row, entry, entry_atr
             )
 
-            target_price = (
-                entry + 2.25 * entry_atr
-            )
+            if exit_price is None:
+                # Strategy reversal exit is evaluated at candle close.
+                if position == 1:
+                    reversal = (
+                        row["close"] < row["ema20"]
+                        and row["close"] < row["ema50"]
+                        and 32 <= row["rsi"] <= 50
+                    )
+                else:
+                    reversal = (
+                        row["close"] > row["ema20"]
+                        and row["close"] > row["ema50"]
+                        and 50 <= row["rsi"] <= 68
+                    )
 
-            should_exit = (
+                if reversal:
+                    exit_price = float(row["close"])
+                    exit_reason = "trend_reversal"
 
-                row["close"] <= stop_price
-
-                or row["close"] >= target_price
-
-                or (
-                    row["close"] < row["ema20"]
-                    and row["close"] < row["ema50"]
-                    and 32 <= row["rsi"] <= 50
+            if exit_price is not None:
+                trades.append(
+                    net_trade_return(position, entry, float(exit_price))
                 )
-
-            )
-
-            if should_exit:
-
-                exit_price = float(row["close"])
-
-                ret = (
-                    (exit_price - entry) / entry
-                    - 2 * fee_pct
-                )
-
-                trades.append(ret)
-
                 position = 0
                 entry = 0.0
                 entry_atr = 0.0
-
                 exited_this_bar = True
 
-        # -------------------------------------------------
-        # B. Manage existing SHORT position
-        # -------------------------------------------------
-
-        elif position == -1:
-
-            stop_price = (
-                entry + 1.5 * entry_atr
-            )
-
-            target_price = (
-                entry - 2.25 * entry_atr
-            )
-
-            should_exit = (
-
-                row["close"] >= stop_price
-
-                or row["close"] <= target_price
-
-                or (
-                    row["close"] > row["ema20"]
-                    and row["close"] > row["ema50"]
-                    and 50 <= row["rsi"] <= 68
-                )
-
-            )
-
-            if should_exit:
-
-                exit_price = float(row["close"])
-
-                ret = (
-                    (entry - exit_price) / entry
-                    - 2 * fee_pct
-                )
-
-                trades.append(ret)
-
-                position = 0
-                entry = 0.0
-                entry_atr = 0.0
-
-                exited_this_bar = True
-
-        # -------------------------------------------------
-        # C. New entry
-        # Only if no exit occurred on this candle.
-        # -------------------------------------------------
-
+        # B. Entry is based only on the previous candle's closed signal.
         if position == 0 and not exited_this_bar:
-
             buy = (
-
-                previous["close"] > previous["ema20"]
-                > previous["ema50"]
-
+                previous["close"] > previous["ema20"] > previous["ema50"]
                 and 50 <= previous["rsi"] <= 68
-
             )
-
             sell = (
-
-                previous["close"] < previous["ema20"]
-                < previous["ema50"]
-
+                previous["close"] < previous["ema20"] < previous["ema50"]
                 and 32 <= previous["rsi"] <= 50
-
             )
 
             next_open = float(row["open"])
-
             signal_atr = float(previous["atr"])
 
             valid_entry = (
@@ -841,52 +630,33 @@ def simple_backtest(df, fee_pct=0.0004):
                 and signal_atr > 0
             )
 
-            if buy and valid_entry:
+            new_side = 1 if buy else (-1 if sell else 0)
 
-                position = 1
-
+            if new_side != 0 and valid_entry:
+                position = new_side
                 entry = next_open
-
                 entry_atr = signal_atr
 
-            elif sell and valid_entry:
+                # C. Check SL/TP on the entry candle too.
+                entry_exit, entry_exit_reason = protective_exit(
+                    position, row, entry, entry_atr
+                )
+                if entry_exit is not None:
+                    trades.append(
+                        net_trade_return(position, entry, float(entry_exit))
+                    )
+                    position = 0
+                    entry = 0.0
+                    entry_atr = 0.0
+                    exited_this_bar = True
 
-                position = -1
-
-                entry = next_open
-
-                entry_atr = signal_atr
-
-    # -----------------------------------------------------
-    # D. Close remaining position at final candle close
-    # -----------------------------------------------------
-
+    # D. Close any remaining open position at the final available close.
     if position != 0:
+        final_close = float(data.iloc[-1]["close"])
+        trades.append(net_trade_return(position, entry, final_close))
 
-        exit_price = float(data.iloc[-1]["close"])
-
-        if position == 1:
-
-            ret = (
-                (exit_price - entry) / entry
-                - 2 * fee_pct
-            )
-
-        else:
-
-            ret = (
-                (entry - exit_price) / entry
-                - 2 * fee_pct
-            )
-
-        trades.append(ret)
-
-    # -----------------------------------------------------
-    # E. Calculate statistics
-    # -----------------------------------------------------
-
+    # E. Calculate statistics.
     if not trades:
-
         return {
             "count": 0,
             "win_rate": 0.0,
@@ -894,33 +664,20 @@ def simple_backtest(df, fee_pct=0.0004):
             "avg_return": 0.0
         }
 
-    arr = np.asarray(
-        trades,
-        dtype=float
-    )
-
+    arr = np.asarray(trades, dtype=float)
     if not np.all(np.isfinite(arr)):
+        raise ValueError("Invalid backtest return values.")
 
-        raise ValueError(
-            "Invalid backtest return values."
-        )
+    if np.any(1 + arr < 0):
+        raise ValueError("A trade return below -100% was produced.")
 
     compounded = np.prod(1 + arr) - 1
 
     return {
-        "count": len(arr),
-
-        "win_rate": float(
-            (arr > 0).mean() * 100
-        ),
-
-        "total_return": float(
-            compounded * 100
-        ),
-
-        "avg_return": float(
-            arr.mean() * 100
-        )
+        "count": int(len(arr)),
+        "win_rate": float((arr > 0).mean() * 100),
+        "total_return": float(compounded * 100),
+        "avg_return": float(arr.mean() * 100)
     }
 
 
@@ -929,18 +686,17 @@ def simple_backtest(df, fee_pct=0.0004):
 # =========================================================
 
 st.title("📊 NAMAL AI TRADING BOT")
-
 st.caption(
     "Rule-based crypto market analysis | "
     "Educational / Demo only | No real orders"
 )
+
 
 # =========================================================
 # 9. SIDEBAR
 # =========================================================
 
 with st.sidebar:
-
     st.header("Market Settings")
 
     symbol = st.selectbox(
@@ -975,40 +731,30 @@ with st.sidebar:
         "ඔබ ඉල්ලන අවස්ථාවේදී පමණයි."
     )
 
+
 # =========================================================
 # 10. ON-DEMAND ANALYSIS CONTROL
 # =========================================================
 
 if "analysis_requested" not in st.session_state:
-
     st.session_state["analysis_requested"] = False
 
 if analyze_clicked or refresh_clicked:
-
     st.session_state["analysis_requested"] = True
-
     st.session_state["active_symbol"] = symbol
-
     st.session_state["active_interval"] = interval
-
     st.session_state["active_candle_count"] = candle_count
-
-    # User explicitly requested new analysis.
     get_market_data.clear()
 
 if not st.session_state["analysis_requested"]:
-
     st.info(
         "විශ්ලේෂණය ආරම්භ කිරීමට "
         "Sidebar හි Analyze Market Now ඔබන්න."
     )
-
     st.stop()
 
 active_symbol = st.session_state["active_symbol"]
-
 active_interval = st.session_state["active_interval"]
-
 active_count = st.session_state["active_candle_count"]
 
 st.caption(
@@ -1023,9 +769,7 @@ st.caption(
 # =========================================================
 
 try:
-
     with st.spinner("Market data ලබාගනිමින්..."):
-
         market = get_market_data(
             active_symbol,
             active_interval,
@@ -1033,39 +777,23 @@ try:
         )
 
     market = add_indicators(market)
-
     market = add_structure(market)
-
     market = add_fvg(market)
-
     market = add_order_block_hint(market)
 
 except requests.RequestException as exc:
-
-    st.error(
-        f"Market data ලබාගැනීමට නොහැකි වුණා: {exc}"
-    )
-
+    st.error(f"Market data ලබාගැනීමට නොහැකි වුණා: {exc}")
     st.info(
         "අන්තර්ජාල සම්බන්ධතාවය පරීක්ෂා කර නැවත උත්සාහ කරන්න."
     )
-
     st.stop()
 
 except Exception as exc:
-
-    st.error(
-        f"දත්ත සැකසීමේ දෝෂයක්: {exc}"
-    )
-
+    st.error(f"දත්ත සැකසීමේ දෝෂයක්: {exc}")
     st.stop()
 
 if len(market) < 60:
-
-    st.error(
-        "විශ්ලේෂණයට ප්‍රමාණවත් candles නැහැ."
-    )
-
+    st.error("විශ්ලේෂණයට ප්‍රමාණවත් candles නැහැ.")
     st.stop()
 
 
@@ -1074,7 +802,6 @@ if len(market) < 60:
 # =========================================================
 
 latest = market.iloc[-1]
-
 analysis = analyze_latest(market)
 
 
@@ -1084,27 +811,16 @@ analysis = analyze_latest(market)
 
 c1, c2, c3, c4 = st.columns(4)
 
-c1.metric(
-    "Latest Closed Price",
-    f"{latest['close']:,.4f}"
-)
-
+c1.metric("Latest Closed Price", f"{latest['close']:,.4f}")
 c2.metric(
     "RSI (14)",
-    "—" if pd.isna(latest["rsi"])
-    else f"{latest['rsi']:.2f}"
+    "—" if pd.isna(latest["rsi"]) else f"{latest['rsi']:.2f}"
 )
-
 c3.metric(
     "ATR (14)",
-    "—" if pd.isna(latest["atr"])
-    else f"{latest['atr']:.4f}"
+    "—" if pd.isna(latest["atr"]) else f"{latest['atr']:.4f}"
 )
-
-c4.metric(
-    "Signal",
-    analysis["signal"]
-)
+c4.metric("Signal", analysis["signal"])
 
 
 # =========================================================
@@ -1144,16 +860,10 @@ fig.add_trace(
     )
 )
 
-sw_high = market.dropna(
-    subset=["swing_high"]
-)
-
-sw_low = market.dropna(
-    subset=["swing_low"]
-)
+sw_high = market.dropna(subset=["swing_high"])
+sw_low = market.dropna(subset=["swing_low"])
 
 if not sw_high.empty:
-
     fig.add_trace(
         go.Scatter(
             x=sw_high["time"],
@@ -1166,7 +876,6 @@ if not sw_high.empty:
     )
 
 if not sw_low.empty:
-
     fig.add_trace(
         go.Scatter(
             x=sw_low["time"],
@@ -1183,17 +892,13 @@ fig.update_layout(
     xaxis_rangeslider_visible=False,
     yaxis_title="Price",
     legend_orientation="h",
-    margin=dict(
-        l=10,
-        r=10,
-        t=30,
-        b=10
-    )
+    margin=dict(l=10, r=10, t=30, b=10)
 )
 
-st.plotly_chart(
-    fig,
-    use_container_width=True
+st.plotly_chart(fig, use_container_width=True)
+st.caption(
+    "Swing marker එක pivot candle එකේ පෙන්වුවත්, "
+    "එය තහවුරු වන්නේ දකුණු පැත්තේ candles 3 වැසුණු පසුවයි."
 )
 
 
@@ -1204,43 +909,20 @@ st.plotly_chart(
 st.subheader("Signal Explanation")
 
 if analysis["signal"] == "BUY":
-
     st.success(analysis["reason"])
-
 elif analysis["signal"] == "SELL":
-
     st.error(analysis["reason"])
-
 else:
-
     st.warning(analysis["reason"])
 
 if analysis["signal"] in ("BUY", "SELL"):
-
     a, b, c, d = st.columns(4)
 
-    a.metric(
-        "Proposed Entry",
-        f"{analysis['entry']:,.4f}"
-    )
-
-    b.metric(
-        "Stop Loss",
-        f"{analysis['sl']:,.4f}"
-    )
-
-    c.metric(
-        "Take Profit",
-        f"{analysis['tp']:,.4f}"
-    )
-
-    d.metric(
-        "Risk : Reward",
-        f"1 : {analysis['rr']}"
-    )
-
+    a.metric("Proposed Entry", f"{analysis['entry']:,.4f}")
+    b.metric("Stop Loss", f"{analysis['sl']:,.4f}")
+    c.metric("Take Profit", f"{analysis['tp']:,.4f}")
+    d.metric("Risk : Reward", f"1 : {analysis['rr']}")
 else:
-
     st.write(
         "දැනට Entry / SL / TP නැහැ. "
         "Signal එකක් නැති විට WAIT කිරීම ආරක්ෂිතයි."
@@ -1251,12 +933,9 @@ else:
 # 16. MARKET STRUCTURE AND LIQUIDITY
 # =========================================================
 
-st.subheader(
-    "Market Structure & Liquidity"
-)
+st.subheader("Market Structure & Liquidity")
 
 recent = market.tail(12).copy()
-
 events = recent[
     (recent["bos"] != "")
     | (recent["choch"] != "")
@@ -1264,22 +943,16 @@ events = recent[
 ]
 
 if events.empty:
-
     st.write(
         "අවසන් candles 12 තුළ තහවුරු වූ "
         "BOS / CHoCH / Sweep event එකක් නැහැ."
     )
-
 else:
-
     st.dataframe(
         events[
             [
-                "time",
-                "close",
-                "bos",
-                "choch",
-                "liquidity_sweep"
+                "time", "close", "bos",
+                "choch", "liquidity_sweep"
             ]
         ],
         use_container_width=True
@@ -1292,25 +965,13 @@ else:
 
 st.subheader("Fair Value Gaps (FVG)")
 
-fvgs = market[
-    market["fvg"] != ""
-].tail(10)
+fvgs = market[market["fvg"] != ""].tail(10)
 
 if fvgs.empty:
-
     st.write("දැනට හඳුනාගත් FVG එකක් නැහැ.")
-
 else:
-
     st.dataframe(
-        fvgs[
-            [
-                "time",
-                "fvg",
-                "fvg_low",
-                "fvg_high"
-            ]
-        ],
+        fvgs[["time", "fvg", "fvg_low", "fvg_high"]],
         use_container_width=True
     )
 
@@ -1321,27 +982,16 @@ else:
 
 st.subheader("Possible Order Block Hints")
 
-obs = market[
-    market["order_block_hint"] != ""
-].tail(10)
+obs = market[market["order_block_hint"] != ""].tail(10)
 
 if obs.empty:
-
-    st.write(
-        "දැනට හඳුනාගත් Order Block hint එකක් නැහැ."
-    )
-
+    st.write("දැනට හඳුනාගත් Order Block hint එකක් නැහැ.")
 else:
-
     st.dataframe(
         obs[
             [
-                "time",
-                "open",
-                "high",
-                "low",
-                "close",
-                "order_block_hint"
+                "time", "open", "high", "low",
+                "close", "order_block_hint"
             ]
         ],
         use_container_width=True
@@ -1360,46 +1010,27 @@ st.caption(
 st.subheader("Demo Backtest (Illustrative)")
 
 try:
-
     stats = simple_backtest(market)
 
     x1, x2, x3, x4 = st.columns(4)
 
-    x1.metric(
-        "Closed Trades",
-        stats["count"]
-    )
-
-    x2.metric(
-        "Win Rate",
-        f"{stats['win_rate']:.1f}%"
-    )
-
-    x3.metric(
-        "Compounded Return",
-        f"{stats['total_return']:.2f}%"
-    )
-
-    x4.metric(
-        "Average Trade",
-        f"{stats['avg_return']:.2f}%"
-    )
+    x1.metric("Closed Trades", stats["count"])
+    x2.metric("Win Rate", f"{stats['win_rate']:.1f}%")
+    x3.metric("Compounded Return", f"{stats['total_return']:.2f}%")
+    x4.metric("Average Trade", f"{stats['avg_return']:.2f}%")
 
 except Exception as exc:
-
-    st.error(
-        f"Backtest calculation error: {exc}"
-    )
+    st.error(f"Backtest calculation error: {exc}")
 
 st.caption(
-    "මෙය EMA/RSI පමණක් භාවිත කරන සරල candle-close "
-    "backtest එකකි. Signal එක පෙර candle එක වැසුණු පසු "
-    "ලබාගෙන ඊළඟ candle එකේ Open මිලෙන් Entry ගනී. "
+    "මෙය EMA/RSI පමණක් භාවිත කරන සරල backtest එකකි. "
+    "Signal එක පෙර candle එක වැසුණු පසු ලබාගෙන ඊළඟ candle එකේ "
+    "Open මිලෙන් Entry ගනී. Entry candle එකේද SL/TP පරීක්ෂා කරයි. "
+    "SL සහ TP දෙකම එකම candle එකේ වැදුණොත් ආරක්ෂිත උපකල්පනයක් ලෙස "
+    "SL පළමුව සිදු වූ බව ගනී. Gap එකකදී Open මිල භාවිත කරයි. "
     "Exit වූ candle එකේම නැවත Entry නොකරයි. "
     "Entry අවස්ථාවේ ATR අගය ස්ථිරව තබයි. "
-    "SL/TP පරීක්ෂා කරන්නේ candle Close මත පමණි. "
-    "Intrabar execution, spread, slippage, funding සහ "
-    "leverage සම්පූර්ණයෙන් model කර නැත. "
+    "Spread, slippage, funding සහ leverage model කර නැත. "
     "අනාගත ලාභය සහතික නොකරයි."
 )
 
@@ -1408,35 +1039,20 @@ st.caption(
 # 20. ELLIOTT WAVE STUDY NOTES
 # =========================================================
 
-with st.expander(
-    "Elliott Wave – අධ්‍යයන සටහන"
-):
-
+with st.expander("Elliott Wave – අධ්‍යයන සටහන"):
     st.write(
-        "Elliott Wave ගණනය ස්වයංක්‍රීයව "
-        "විශ්වාසදායක ලෙස තීරණය කිරීම අපහසුය. "
-        "එබැවින් මෙම සංස්කරණය Wave 1–5 / A–B–C "
+        "Elliott Wave ගණනය ස්වයංක්‍රීයව විශ්වාසදායක ලෙස "
+        "තීරණය කිරීම අපහසුය. එබැවින් මෙම සංස්කරණය Wave 1–5 / A–B–C "
         "ලේබල් බලෙන් නොදමයි."
     )
-
     st.write("මූලික impulse නීති:")
-
-    st.write(
-        "1. Wave 2, Wave 1 ආරම්භය ඉක්මවා ආපසු නොයයි."
-    )
-
-    st.write(
-        "2. Waves 1, 3, 5 අතර Wave 3 කෙටිම නොවිය යුතුය."
-    )
-
+    st.write("1. Wave 2, Wave 1 ආරම්භය ඉක්මවා ආපසු නොයයි.")
+    st.write("2. Waves 1, 3, 5 අතර Wave 3 කෙටිම නොවිය යුතුය.")
     st.write(
         "3. සාමාන්‍ය impulse එකකදී Wave 4, Wave 1 "
         "price territory එකට overlap නොවිය යුතුය."
     )
-
-    st.write(
-        "Diagonal වැනි ව්‍යතිරේක තිබේ."
-    )
+    st.write("Diagonal වැනි ව්‍යතිරේක තිබේ.")
 
 
 # =========================================================
