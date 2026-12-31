@@ -829,39 +829,53 @@ c4.metric("Signal", analysis["signal"])
 
 st.subheader("Market Chart")
 
+# Chart display selector (does not change analysis data)
+chart_count = st.selectbox(
+    "Chart Candles",
+    options=[50, 100, 200],
+    index=1,
+    key="chart_candle_count"
+)
+
+chart_data = market.tail(chart_count).copy()
+
 fig = go.Figure()
 
+# Candlesticks
 fig.add_trace(
     go.Candlestick(
-        x=market["time"],
-        open=market["open"],
-        high=market["high"],
-        low=market["low"],
-        close=market["close"],
+        x=chart_data["time"],
+        open=chart_data["open"],
+        high=chart_data["high"],
+        low=chart_data["low"],
+        close=chart_data["close"],
         name="Candles"
     )
 )
 
+# EMA 20
 fig.add_trace(
     go.Scatter(
-        x=market["time"],
-        y=market["ema20"],
+        x=chart_data["time"],
+        y=chart_data["ema20"],
         name="EMA 20",
         mode="lines"
     )
 )
 
+# EMA 50
 fig.add_trace(
     go.Scatter(
-        x=market["time"],
-        y=market["ema50"],
+        x=chart_data["time"],
+        y=chart_data["ema50"],
         name="EMA 50",
         mode="lines"
     )
 )
 
-sw_high = market.dropna(subset=["swing_high"])
-sw_low = market.dropna(subset=["swing_low"])
+# Swing High / Low
+sw_high = chart_data.dropna(subset=["swing_high"])
+sw_low = chart_data.dropna(subset=["swing_low"])
 
 if not sw_high.empty:
     fig.add_trace(
@@ -888,14 +902,30 @@ if not sw_low.empty:
     )
 
 fig.update_layout(
-    height=600,
+    height=550,
+    autosize=True,
+    dragmode="pan",
+    hovermode="x unified",
     xaxis_rangeslider_visible=False,
     yaxis_title="Price",
     legend_orientation="h",
     margin=dict(l=10, r=10, t=30, b=10)
 )
 
-st.plotly_chart(fig, use_container_width=True)
+plot_config = {
+    "displayModeBar": True,
+    "displaylogo": False,
+    "responsive": True,
+    "scrollZoom": False
+}
+
+st.plotly_chart(
+    fig,
+    use_container_width=True,
+    config=plot_config,
+    key="namal_market_chart"
+)
+
 st.caption(
     "Swing marker එක pivot candle එකේ පෙන්වුවත්, "
     "එය තහවුරු වන්නේ දකුණු පැත්තේ candles 3 වැසුණු පසුවයි."
