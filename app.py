@@ -826,7 +826,7 @@ c4.metric("Signal", analysis["signal"])
 # =========================================================
 # 14. MARKET CHART
 # =========================================================
-
+fig = go.Figure()
 fig.update_layout(
     height=550,
     autosize=True,
