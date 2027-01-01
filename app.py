@@ -966,7 +966,7 @@ st.plotly_chart(
     key="namal_market_chart"
 )
 
-)
+
 
 # =========================================================
 # 15. SIGNAL EXPLANATION
