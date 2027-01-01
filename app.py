@@ -305,19 +305,65 @@ def add_structure(df, pivot_len=3):
 
 def add_fvg(df):
     out = df.copy()
+
     out["fvg"] = ""
     out["fvg_low"] = np.nan
     out["fvg_high"] = np.nan
+    out["fvg_status"] = ""
+    out["fvg_mitigation_time"] = pd.NaT
 
     for i in range(2, len(out)):
-        if out.at[i, "low"] > out.at[i - 2, "high"]:
-            out.at[i, "fvg"] = "Bullish FVG"
-            out.at[i, "fvg_low"] = out.at[i - 2, "high"]
-            out.at[i, "fvg_high"] = out.at[i, "low"]
-        elif out.at[i, "high"] < out.at[i - 2, "low"]:
-            out.at[i, "fvg"] = "Bearish FVG"
-            out.at[i, "fvg_low"] = out.at[i, "high"]
-            out.at[i, "fvg_high"] = out.at[i - 2, "low"]
+        previous_high = float(out.iloc[i - 2]["high"])
+        previous_low = float(out.iloc[i - 2]["low"])
+        current_high = float(out.iloc[i]["high"])
+        current_low = float(out.iloc[i]["low"])
+
+        if current_low > previous_high:
+            out.iat[i, out.columns.get_loc("fvg")] = "Bullish FVG"
+            out.iat[i, out.columns.get_loc("fvg_low")] = previous_high
+            out.iat[i, out.columns.get_loc("fvg_high")] = current_low
+
+        elif current_high < previous_low:
+            out.iat[i, out.columns.get_loc("fvg")] = "Bearish FVG"
+            out.iat[i, out.columns.get_loc("fvg_low")] = current_high
+            out.iat[i, out.columns.get_loc("fvg_high")] = previous_low
+
+    # Mitigation is checked only on candles AFTER FVG creation.
+    for i in range(len(out)):
+        kind = out.iloc[i]["fvg"]
+
+        if not kind:
+            continue
+
+        zone_low = float(out.iloc[i]["fvg_low"])
+        zone_high = float(out.iloc[i]["fvg_high"])
+
+        status = "Unmitigated"
+        mitigation_time = pd.NaT
+
+        for j in range(i + 1, len(out)):
+            bar = out.iloc[j]
+
+            if kind == "Bullish FVG":
+                if float(bar["low"]) <= zone_low:
+                    status = "Fully mitigated"
+                    mitigation_time = bar["time"]
+                    break
+                elif float(bar["low"]) <= zone_high:
+                    status = "Partially mitigated"
+                    mitigation_time = bar["time"]
+
+            elif kind == "Bearish FVG":
+                if float(bar["high"]) >= zone_high:
+                    status = "Fully mitigated"
+                    mitigation_time = bar["time"]
+                    break
+                elif float(bar["high"]) >= zone_low:
+                    status = "Partially mitigated"
+                    mitigation_time = bar["time"]
+
+        out.iat[i, out.columns.get_loc("fvg_status")] = status
+        out.iat[i, out.columns.get_loc("fvg_mitigation_time")] = mitigation_time
 
     return out
 
@@ -823,9 +869,6 @@ c3.metric(
 c4.metric("Signal", analysis["signal"])
 
 
-# =========================================================
-# 14. MARKET CHART
-# =========================================================
 
 # =========================================================
 # 14. MARKET CHART
@@ -941,16 +984,203 @@ fig.update_layout(
             chart_data["time"].iloc[0] - half_candle,
             chart_data["time"].iloc[-1] + half_candle
         ],
-        automargin=True,
-        rangeslider=dict(visible=False)
-    ),
 
+# =========================================================
+# 14. PROFESSIONAL MARKET CHART
+# =========================================================
+
+st.subheader("NAMAL AI - Smart Money Chart")
+
+chart_count = st.selectbox(
+    "Chart Candles",
+    [50, 100, 200],
+    index=1,
+    key="chart_candle_count"
+)
+
+chart_data = market.tail(chart_count).copy().reset_index(drop=True)
+
+fig = go.Figure()
+
+# Candlesticks
+fig.add_trace(go.Candlestick(
+    x=chart_data["time"],
+    open=chart_data["open"],
+    high=chart_data["high"],
+    low=chart_data["low"],
+    close=chart_data["close"],
+    name="Candles",
+    increasing_line_color="#00C853",
+    decreasing_line_color="#FF1744"
+))
+
+# EMA 20 / 50
+fig.add_trace(go.Scatter(
+    x=chart_data["time"],
+    y=chart_data["ema20"],
+    name="EMA 20",
+    mode="lines",
+    line=dict(color="#00B0FF", width=2)
+))
+
+fig.add_trace(go.Scatter(
+    x=chart_data["time"],
+    y=chart_data["ema50"],
+    name="EMA 50",
+    mode="lines",
+    line=dict(color="#FF9100", width=2)
+))
+
+# Confirmed swing markers.
+# Shift markers to the candle where the pivot becomes confirmed.
+pivot_len = 3
+
+confirmed_high = chart_data["swing_high"].shift(pivot_len)
+confirmed_low = chart_data["swing_low"].shift(pivot_len)
+
+high_mask = confirmed_high.notna()
+low_mask = confirmed_low.notna()
+
+if high_mask.any():
+    fig.add_trace(go.Scatter(
+        x=chart_data.loc[high_mask, "time"],
+        y=confirmed_high[high_mask],
+        mode="markers",
+        name="Confirmed Swing High",
+        marker=dict(symbol="triangle-down", size=9, color="#FF1744")
+    ))
+
+if low_mask.any():
+    fig.add_trace(go.Scatter(
+        x=chart_data.loc[low_mask, "time"],
+        y=confirmed_low[low_mask],
+        mode="markers",
+        name="Confirmed Swing Low",
+        marker=dict(symbol="triangle-up", size=9, color="#00C853")
+    ))
+
+# BOS / CHoCH markers
+for column, label, color, symbol_marker in [
+    ("bos", "BOS", "#FFD600", "diamond"),
+    ("choch", "CHoCH", "#E040FB", "star")
+]:
+    mask = chart_data[column] != ""
+
+    if mask.any():
+        fig.add_trace(go.Scatter(
+            x=chart_data.loc[mask, "time"],
+            y=chart_data.loc[mask, "close"],
+            mode="markers+text",
+            name=label,
+            text=chart_data.loc[mask, column],
+            textposition="top center",
+            marker=dict(
+                size=11,
+                color=color,
+                symbol=symbol_marker
+            )
+        ))
+
+# Liquidity sweeps
+sweep_mask = chart_data["liquidity_sweep"] != ""
+
+if sweep_mask.any():
+    fig.add_trace(go.Scatter(
+        x=chart_data.loc[sweep_mask, "time"],
+        y=chart_data.loc[sweep_mask, "close"],
+        mode="markers+text",
+        name="Liquidity Sweep",
+        text=chart_data.loc[sweep_mask, "liquidity_sweep"],
+        textposition="bottom center",
+        marker=dict(size=10, color="#FFFFFF", symbol="x")
+    ))
+
+# FVG zones
+last_chart_time = chart_data["time"].iloc[-1]
+duration = pd.Timedelta(active_interval)
+
+for _, gap in chart_data[chart_data["fvg"] != ""].iterrows():
+
+    zone_low = float(gap["fvg_low"])
+    zone_high = float(gap["fvg_high"])
+
+    if gap["fvg"] == "Bullish FVG":
+        fill_color = "rgba(0,200,83,0.18)"
+        line_color = "#00C853"
+    else:
+        fill_color = "rgba(255,23,68,0.18)"
+        line_color = "#FF1744"
+
+    end_time = last_chart_time + duration / 2
+
+    mitigation_time = gap["fvg_mitigation_time"]
+
+    if pd.notna(mitigation_time):
+        end_time = mitigation_time
+
+    fig.add_shape(
+        type="rect",
+        x0=gap["time"],
+        x1=end_time,
+        y0=zone_low,
+        y1=zone_high,
+        fillcolor=fill_color,
+        line=dict(color=line_color, width=1),
+        layer="below"
+    )
+
+    fig.add_annotation(
+        x=gap["time"],
+        y=zone_high,
+        text=f"{gap['fvg']} | {gap['fvg_status']}",
+        showarrow=False,
+        font=dict(size=9, color=line_color),
+        xanchor="left",
+        yanchor="bottom"
+    )
+
+# Current BUY / SELL setup levels
+if analysis["signal"] in ("BUY", "SELL"):
+    levels = [
+        ("ENTRY", analysis["entry"], "#FFFFFF"),
+        ("STOP LOSS", analysis["sl"], "#FF1744"),
+        ("TAKE PROFIT", analysis["tp"], "#00C853")
+    ]
+
+    for label, price, color in levels:
+        fig.add_hline(
+            y=price,
+            line_dash="dash",
+            line_color=color,
+            line_width=1.5,
+            annotation_text=f"{label}: {price:,.2f}",
+            annotation_position="right"
+        )
+
+# Layout
+fig.update_layout(
+    height=700,
+    autosize=True,
+    template="plotly_dark",
+    dragmode="pan",
+    hovermode="closest",
+    margin=dict(l=10, r=75, t=75, b=35),
+    legend=dict(
+        orientation="h",
+        y=1.08,
+        x=0
+    ),
+    xaxis=dict(
+        rangeslider=dict(visible=False),
+        showgrid=True,
+        automargin=True
+    ),
     yaxis=dict(
         title="Price",
         side="right",
         autorange=True,
         tickformat=",.2f",
-        automargin=True
+        showgrid=True
     )
 )
 
@@ -961,11 +1191,10 @@ st.plotly_chart(
         "responsive": True,
         "displayModeBar": True,
         "displaylogo": False,
-        "scrollZoom": False
+        "scrollZoom": True
     },
     key="namal_market_chart"
 )
-
 
 
 # =========================================================
@@ -1025,22 +1254,33 @@ else:
     )
 
 
+==================
+
 # =========================================================
 # 17. FAIR VALUE GAPS
 # =========================================================
 
-st.subheader("Fair Value Gaps (FVG)")
+st.subheader("Fair Value Gaps & Mitigation")
 
-fvgs = market[market["fvg"] != ""].tail(10)
+fvgs = market[market["fvg"] != ""].tail(20)
 
 if fvgs.empty:
     st.write("දැනට හඳුනාගත් FVG එකක් නැහැ.")
 else:
     st.dataframe(
-        fvgs[["time", "fvg", "fvg_low", "fvg_high"]],
-        use_container_width=True
+        fvgs[
+            [
+                "time",
+                "fvg",
+                "fvg_low",
+                "fvg_high",
+                "fvg_status",
+                "fvg_mitigation_time"
+            ]
+        ],
+        use_container_width=True,
+        hide_index=True
     )
-
 
 # =========================================================
 # 18. ORDER BLOCK HINTS
