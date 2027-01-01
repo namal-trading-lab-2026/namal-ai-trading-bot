@@ -559,114 +559,167 @@ def render_dashboard(active_symbol, active_interval, active_count):
     c3.metric("ATR (14)", "—" if pd.isna(latest["atr"]) else f"{latest['atr']:.4f}")
     c4.metric("Signal", analysis["signal"])
 
-    # 12. Single professional market chart (duplicate Section 14 removed)
-    st.subheader("NAMAL AI - Smart Money Market Chart")
+    # 12. Clean, mobile-friendly market chart
+    st.subheader("NAMAL AI - Clean Candlestick Chart")
+    st.caption("මුලින්ම Candles පැහැදිලිව බලන්න. අවශ්‍ය විශ්ලේෂණ සලකුණු පමණක් ON කරන්න.")
+
     chart_count = st.selectbox(
-        "Chart Candles", [50, 100, 200], index=1, key="namal_chart_candle_count"
+        "Chart Candles", [30, 50, 75, 100], index=1, key="namal_chart_candle_count"
     )
     chart_data = market.tail(chart_count).copy().reset_index(drop=True)
-    fig = go.Figure()
 
+    control_a, control_b, control_c = st.columns(3)
+    with control_a:
+        show_ema20 = st.checkbox("EMA 20", value=True, key="chart_show_ema20")
+        show_ema50 = st.checkbox("EMA 50", value=False, key="chart_show_ema50")
+    with control_b:
+        show_structure = st.checkbox("BOS / CHoCH", value=False, key="chart_show_structure")
+        show_sweeps = st.checkbox("Liquidity Sweeps", value=False, key="chart_show_sweeps")
+    with control_c:
+        show_fvg = st.checkbox("FVG Zones", value=False, key="chart_show_fvg")
+        show_swings = st.checkbox("Swing High / Low", value=False, key="chart_show_swings")
+
+    fig = go.Figure()
     fig.add_trace(go.Candlestick(
         x=chart_data["time"], open=chart_data["open"], high=chart_data["high"],
         low=chart_data["low"], close=chart_data["close"], name="Candles",
         increasing_line_color="#00C853", decreasing_line_color="#FF1744",
+        increasing_fillcolor="#00C853", decreasing_fillcolor="#FF1744",
+        whiskerwidth=0.65,
         hovertemplate=(
             "Time: %{x|%Y-%m-%d %H:%M}<br>Open: %{open:,.2f}<br>"
-            "High: %{high:,.2f}<br>Low: %{low:,.2f}<br>Close: %{close:,.2f}<extra></extra>"
+            "High: %{high:,.2f}<br>Low: %{low:,.2f}<br>"
+            "Close: %{close:,.2f}<extra></extra>"
         )
     ))
-    fig.add_trace(go.Scatter(
-        x=chart_data["time"], y=chart_data["ema20"], name="EMA 20", mode="lines",
-        line=dict(color="#00B0FF", width=2)
-    ))
-    fig.add_trace(go.Scatter(
-        x=chart_data["time"], y=chart_data["ema50"], name="EMA 50", mode="lines",
-        line=dict(color="#FF9100", width=2)
-    ))
 
-    # Shift pivot markers to the candle on which the pivot becomes confirmed.
-    confirmed_high = chart_data["swing_high"].shift(PIVOT_LEN)
-    confirmed_low = chart_data["swing_low"].shift(PIVOT_LEN)
-    high_mask, low_mask = confirmed_high.notna(), confirmed_low.notna()
-    if high_mask.any():
+    if show_ema20:
         fig.add_trace(go.Scatter(
-            x=chart_data.loc[high_mask, "time"], y=confirmed_high[high_mask],
-            mode="markers", name="Confirmed Swing High",
-            marker=dict(symbol="triangle-down", size=9, color="#FF1744")
+            x=chart_data["time"], y=chart_data["ema20"], name="EMA 20",
+            mode="lines", line=dict(color="#29B6F6", width=1.6),
+            hovertemplate="EMA 20: %{y:,.2f}<extra></extra>"
         ))
-    if low_mask.any():
+    if show_ema50:
         fig.add_trace(go.Scatter(
-            x=chart_data.loc[low_mask, "time"], y=confirmed_low[low_mask],
-            mode="markers", name="Confirmed Swing Low",
-            marker=dict(symbol="triangle-up", size=9, color="#00C853")
+            x=chart_data["time"], y=chart_data["ema50"], name="EMA 50",
+            mode="lines", line=dict(color="#FFB300", width=1.6),
+            hovertemplate="EMA 50: %{y:,.2f}<extra></extra>"
         ))
 
-    for column, label, color, marker_symbol in [
-        ("bos", "BOS", "#FFD600", "diamond"),
-        ("choch", "CHoCH", "#E040FB", "star")
-    ]:
-        mask = chart_data[column] != ""
-        if mask.any():
+    # Optional swing markers: plotted only at their confirmation candle.
+    if show_swings:
+        confirmed_high = chart_data["swing_high"].shift(PIVOT_LEN)
+        confirmed_low = chart_data["swing_low"].shift(PIVOT_LEN)
+        high_mask, low_mask = confirmed_high.notna(), confirmed_low.notna()
+        if high_mask.any():
             fig.add_trace(go.Scatter(
-                x=chart_data.loc[mask, "time"], y=chart_data.loc[mask, "close"],
-                mode="markers+text", name=label, text=chart_data.loc[mask, column],
-                textposition="top center",
-                marker=dict(size=11, color=color, symbol=marker_symbol)
+                x=chart_data.loc[high_mask, "time"], y=confirmed_high[high_mask],
+                mode="markers", name="Swing High",
+                marker=dict(symbol="triangle-down", size=8, color="#FF5252"),
+                hovertemplate="Confirmed Swing High: %{y:,.2f}<extra></extra>"
+            ))
+        if low_mask.any():
+            fig.add_trace(go.Scatter(
+                x=chart_data.loc[low_mask, "time"], y=confirmed_low[low_mask],
+                mode="markers", name="Swing Low",
+                marker=dict(symbol="triangle-up", size=8, color="#69F0AE"),
+                hovertemplate="Confirmed Swing Low: %{y:,.2f}<extra></extra>"
             ))
 
-    sweep_mask = chart_data["liquidity_sweep"] != ""
-    if sweep_mask.any():
-        fig.add_trace(go.Scatter(
-            x=chart_data.loc[sweep_mask, "time"], y=chart_data.loc[sweep_mask, "close"],
-            mode="markers+text", name="Liquidity Sweep",
-            text=chart_data.loc[sweep_mask, "liquidity_sweep"],
-            textposition="bottom center", marker=dict(size=10, color="#FFFFFF", symbol="x")
-        ))
+    # Structure events use markers only (no overlapping text labels).
+    if show_structure:
+        for column, label, color, marker_symbol in [
+            ("bos", "BOS", "#FFD740", "diamond"),
+            ("choch", "CHoCH", "#E040FB", "star")
+        ]:
+            mask = chart_data[column] != ""
+            if mask.any():
+                fig.add_trace(go.Scatter(
+                    x=chart_data.loc[mask, "time"],
+                    y=chart_data.loc[mask, "close"],
+                    mode="markers", name=label,
+                    marker=dict(size=9, color=color, symbol=marker_symbol,
+                                line=dict(width=0.5, color="#FFFFFF")),
+                    customdata=chart_data.loc[mask, column],
+                    hovertemplate="%{customdata}<br>Price: %{y:,.2f}<extra></extra>"
+                ))
 
-    last_chart_time = chart_data["time"].iloc[-1]
-    candle_duration = pd.Timedelta(active_interval)
-    chart_end_time = last_chart_time + candle_duration / 2
-    for _, gap in chart_data[chart_data["fvg"] != ""].iterrows():
-        zone_low, zone_high = float(gap["fvg_low"]), float(gap["fvg_high"])
-        if gap["fvg"] == "Bullish FVG":
-            fill_color, line_color = "rgba(0,200,83,0.18)", "#00C853"
-        else:
-            fill_color, line_color = "rgba(255,23,68,0.18)", "#FF1744"
-        end_time = chart_end_time
-        if pd.notna(gap["fvg_mitigation_time"]):
-            end_time = min(gap["fvg_mitigation_time"], chart_end_time)
-        fig.add_shape(
-            type="rect", x0=gap["time"], x1=end_time, y0=zone_low, y1=zone_high,
-            fillcolor=fill_color, line=dict(color=line_color, width=1), layer="below"
-        )
-        fig.add_annotation(
-            x=gap["time"], y=zone_high,
-            text=f"{gap['fvg']} | {gap['fvg_status']}", showarrow=False,
-            font=dict(size=9, color=line_color), xanchor="left", yanchor="bottom"
-        )
+    if show_sweeps:
+        sweep_mask = chart_data["liquidity_sweep"] != ""
+        if sweep_mask.any():
+            fig.add_trace(go.Scatter(
+                x=chart_data.loc[sweep_mask, "time"],
+                y=chart_data.loc[sweep_mask, "close"],
+                mode="markers", name="Liquidity Sweep",
+                marker=dict(size=9, color="#FFFFFF", symbol="x",
+                            line=dict(width=1.2, color="#FFFFFF")),
+                customdata=chart_data.loc[sweep_mask, "liquidity_sweep"],
+                hovertemplate="%{customdata}<br>Price: %{y:,.2f}<extra></extra>"
+            ))
 
+    # Limit FVG display to the three newest unmitigated / partially mitigated zones.
+    # Zones are drawn without text labels to avoid covering candle bodies and wicks.
+    if show_fvg:
+        visible_gaps = chart_data[
+            (chart_data["fvg"] != "") & (chart_data["fvg_status"] != "Fully mitigated")
+        ].tail(3)
+        last_chart_time = chart_data["time"].iloc[-1]
+        candle_duration = pd.Timedelta(active_interval)
+        chart_end_time = last_chart_time + candle_duration
+        for _, gap in visible_gaps.iterrows():
+            zone_low, zone_high = float(gap["fvg_low"]), float(gap["fvg_high"])
+            if gap["fvg"] == "Bullish FVG":
+                fill_color, line_color = "rgba(0,200,83,0.12)", "rgba(0,200,83,0.65)"
+            else:
+                fill_color, line_color = "rgba(255,23,68,0.12)", "rgba(255,23,68,0.65)"
+            end_time = chart_end_time
+            if pd.notna(gap["fvg_mitigation_time"]):
+                end_time = min(gap["fvg_mitigation_time"], chart_end_time)
+            fig.add_shape(
+                type="rect", x0=gap["time"], x1=end_time,
+                y0=zone_low, y1=zone_high,
+                fillcolor=fill_color,
+                line=dict(color=line_color, width=1), layer="below"
+            )
+
+    # Signal levels are kept visually distinct and only appear for an actual setup.
     if analysis["signal"] in ("BUY", "SELL"):
         for label, price, color in [
             ("ENTRY", analysis["entry"], "#FFFFFF"),
-            ("STOP LOSS", analysis["sl"], "#FF1744"),
-            ("TAKE PROFIT", analysis["tp"], "#00C853")
+            ("SL", analysis["sl"], "#FF5252"),
+            ("TP", analysis["tp"], "#69F0AE")
         ]:
             fig.add_hline(
-                y=price, line_dash="dash", line_color=color, line_width=1.5,
-                annotation_text=f"{label}: {price:,.2f}", annotation_position="right"
+                y=price, line_dash="dash", line_color=color, line_width=1.2,
+                annotation_text=f"{label} {price:,.2f}",
+                annotation_position="top right",
+                annotation_font=dict(size=10, color=color)
             )
 
     fig.update_layout(
-        height=700, autosize=True, template="plotly_dark", dragmode="pan",
-        hovermode="closest", margin=dict(l=10, r=75, t=75, b=35),
-        legend=dict(orientation="h", y=1.08, x=0),
-        xaxis=dict(rangeslider=dict(visible=False), showgrid=True, automargin=True),
-        yaxis=dict(title="Price", side="right", autorange=True, tickformat=",.2f", showgrid=True)
+        height=560, autosize=True, template="plotly_dark", dragmode="pan",
+        hovermode="x unified", margin=dict(l=8, r=12, t=28, b=28),
+        legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom",
+                    font=dict(size=10)),
+        xaxis=dict(
+            title=None, rangeslider=dict(visible=False), showgrid=True,
+            gridcolor="rgba(150,150,150,0.14)", automargin=True,
+            fixedrange=False
+        ),
+        yaxis=dict(
+            title=None, side="right", autorange=True, tickformat=",.2f",
+            showgrid=True, gridcolor="rgba(150,150,150,0.14)",
+            automargin=True, fixedrange=False
+        ),
+        font=dict(size=11)
     )
     st.plotly_chart(
         fig, use_container_width=True,
-        config={"responsive": True, "displayModeBar": True, "displaylogo": False, "scrollZoom": True},
+        config={
+            "responsive": True, "displayModeBar": True,
+            "displaylogo": False, "scrollZoom": True,
+            "modeBarButtonsToRemove": ["select2d", "lasso2d"]
+        },
         key="namal_smart_money_chart"
     )
 
