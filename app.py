@@ -979,11 +979,7 @@ fig.update_layout(
         xanchor="left"
     ),
 
-    xaxis=dict(
-        range=[
-            chart_data["time"].iloc[0] - half_candle,
-            chart_data["time"].iloc[-1] + half_candle
-        ],
+    
 
 # =========================================================
 # 14. PROFESSIONAL MARKET CHART
