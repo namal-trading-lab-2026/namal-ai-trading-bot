@@ -297,6 +297,88 @@ def add_order_block_hint(df):
     return out
 
 
+def find_elliott_wave_candidate(df):
+    """Return a conservative, confirmed-swing Elliott impulse / ABC candidate.
+
+    This is a visual study aid, not a definitive Elliott Wave count. It uses
+    only confirmed swing points already present in the closed-candle dataset.
+    """
+    required = {"time", "swing_high", "swing_low"}
+    if not required.issubset(df.columns):
+        return None
+
+    pivots = []
+    for idx, row in df.iterrows():
+        has_high = pd.notna(row["swing_high"])
+        has_low = pd.notna(row["swing_low"])
+        # Outside/ambiguous pivot candles are excluded rather than guessed.
+        if has_high == has_low:
+            continue
+        if has_high:
+            pivots.append({"idx": int(idx), "time": row["time"],
+                           "price": float(row["swing_high"]), "kind": "H"})
+        else:
+            pivots.append({"idx": int(idx), "time": row["time"],
+                           "price": float(row["swing_low"]), "kind": "L"})
+
+    # Consecutive pivots of the same type are reduced to the more extreme one.
+    alternating = []
+    for point in pivots:
+        if alternating and alternating[-1]["kind"] == point["kind"]:
+            previous = alternating[-1]
+            more_extreme = (point["price"] > previous["price"] if point["kind"] == "H"
+                            else point["price"] < previous["price"])
+            if more_extreme:
+                alternating[-1] = point
+        else:
+            alternating.append(point)
+
+    def valid_impulse(points):
+        if len(points) != 6:
+            return None
+        kinds = "".join(x["kind"] for x in points)
+        prices = [x["price"] for x in points]
+        if kinds == "LHLHLH":
+            w1, w3, w5 = prices[1] - prices[0], prices[3] - prices[2], prices[5] - prices[4]
+            valid = (prices[2] > prices[0] and prices[3] > prices[1]
+                     and prices[4] > prices[1] and prices[5] > prices[3]
+                     and w3 > min(w1, w5))
+            return "Bullish" if valid else None
+        if kinds == "HLHLHL":
+            w1, w3, w5 = prices[0] - prices[1], prices[2] - prices[3], prices[4] - prices[5]
+            valid = (prices[2] < prices[0] and prices[3] < prices[1]
+                     and prices[4] < prices[2] and prices[5] < prices[3]
+                     and w3 > min(w1, w5))
+            return "Bearish" if valid else None
+        return None
+
+    # Prefer a full 5-wave impulse followed by a plausible A-B-C correction.
+    if len(alternating) >= 9:
+        points9 = alternating[-9:]
+        direction = valid_impulse(points9[:6])
+        if direction == "Bullish":
+            p5, a, b, c = [x["price"] for x in points9[5:9]]
+            if a < p5 and a < b < p5 and c < b:
+                return {"direction": direction, "points": points9,
+                        "labels": ["0", "1", "2", "3", "4", "5", "A", "B", "C"],
+                        "count_type": "Impulse + ABC candidate"}
+        elif direction == "Bearish":
+            p5, a, b, c = [x["price"] for x in points9[5:9]]
+            if a > p5 and a > b > p5 and c > b:
+                return {"direction": direction, "points": points9,
+                        "labels": ["0", "1", "2", "3", "4", "5", "A", "B", "C"],
+                        "count_type": "Impulse + ABC candidate"}
+
+    if len(alternating) >= 6:
+        points6 = alternating[-6:]
+        direction = valid_impulse(points6)
+        if direction:
+            return {"direction": direction, "points": points6,
+                    "labels": ["0", "1", "2", "3", "4", "5"],
+                    "count_type": "5-wave impulse candidate"}
+    return None
+
+
 # =========================================================
 # 6. LATEST MARKET ANALYSIS
 # =========================================================
@@ -568,16 +650,22 @@ def render_dashboard(active_symbol, active_interval, active_count):
     )
     chart_data = market.tail(chart_count).copy().reset_index(drop=True)
 
-    control_a, control_b, control_c = st.columns(3)
+    control_a, control_b, control_c, control_d = st.columns(4)
     with control_a:
         show_ema20 = st.checkbox("EMA 20", value=True, key="chart_show_ema20")
         show_ema50 = st.checkbox("EMA 50", value=False, key="chart_show_ema50")
+        show_elliott = st.checkbox("Elliott Wave", value=False, key="chart_show_elliott")
     with control_b:
         show_structure = st.checkbox("BOS / CHoCH", value=False, key="chart_show_structure")
         show_sweeps = st.checkbox("Liquidity Sweeps", value=False, key="chart_show_sweeps")
+        show_swings = st.checkbox("Swing High / Low", value=False, key="chart_show_swings")
     with control_c:
         show_fvg = st.checkbox("FVG Zones", value=False, key="chart_show_fvg")
-        show_swings = st.checkbox("Swing High / Low", value=False, key="chart_show_swings")
+        show_trendlines = st.checkbox("Trend Lines", value=False, key="chart_show_trendlines")
+        show_support_resistance = st.checkbox("Support / Resistance", value=False, key="chart_show_sr")
+    with control_d:
+        show_order_blocks = st.checkbox("Possible Order Blocks", value=False, key="chart_show_ob")
+        show_entry_levels = st.checkbox("Entry / SL / TP", value=True, key="chart_show_trade_levels")
 
     fig = go.Figure()
     fig.add_trace(go.Candlestick(
@@ -592,6 +680,68 @@ def render_dashboard(active_symbol, active_interval, active_count):
             "Close: %{close:,.2f}<extra></extra>"
         )
     ))
+
+    # Elliott Wave: draw only a rule-checked candidate based on confirmed swings.
+    if show_elliott:
+        wave = find_elliott_wave_candidate(chart_data)
+        if wave:
+            wave_points = wave["points"]
+            wave_times = [point["time"] for point in wave_points]
+            wave_prices = [point["price"] for point in wave_points]
+            fig.add_trace(go.Scatter(
+                x=wave_times, y=wave_prices, mode="lines+markers+text",
+                name=f"Elliott {wave['direction']} candidate",
+                text=wave["labels"], textposition="top center",
+                line=dict(color="#FFB74D", width=2, dash="dot"),
+                marker=dict(size=8, color="#FFB74D", symbol="circle"),
+                hovertemplate="Wave %{text}<br>Price: %{y:,.2f}<extra></extra>"
+            ))
+            st.caption(f"Elliott Wave: {wave['count_type']} ({wave['direction']}). මෙය අනුමාන candidate එකක් පමණයි; ස්වාධීන තහවුරු කිරීම අවශ්‍යයි.")
+        else:
+            st.caption("Elliott Wave: පැහැදිලි, නීති සපුරන confirmed swing pattern එකක් නැහැ — Wave Unclear.")
+
+    # Trend lines connect the latest two confirmed swing highs and lows.
+    if show_trendlines:
+        for column, line_name, line_color in [
+            ("swing_high", "Swing High Trendline", "#FF8A80"),
+            ("swing_low", "Swing Low Trendline", "#80CBC4")
+        ]:
+            piv = chart_data[chart_data[column].notna()].tail(2)
+            if len(piv) == 2:
+                fig.add_trace(go.Scatter(
+                    x=piv["time"], y=piv[column], mode="lines",
+                    name=line_name, line=dict(color=line_color, width=1.8, dash="dash"),
+                    hovertemplate=f"{line_name}<br>Price: %{{y:,.2f}}<extra></extra>"
+                ))
+
+    # Horizontal levels use the latest confirmed swing high/low, not guessed prices.
+    if show_support_resistance:
+        for column, label, color in [
+            ("swing_high", "Resistance", "#FF8A80"),
+            ("swing_low", "Support", "#80CBC4")
+        ]:
+            levels = chart_data[column].dropna()
+            if not levels.empty:
+                level = float(levels.iloc[-1])
+                fig.add_hline(
+                    y=level, line_dash="dot", line_color=color, line_width=1.2,
+                    annotation_text=f"{label} {level:,.2f}",
+                    annotation_position="bottom right",
+                    annotation_font=dict(size=9, color=color)
+                )
+
+    # Possible OB hints are explicitly labelled heuristic, not verified order flow.
+    if show_order_blocks:
+        ob_mask = chart_data["order_block_hint"] != ""
+        if ob_mask.any():
+            fig.add_trace(go.Scatter(
+                x=chart_data.loc[ob_mask, "time"],
+                y=chart_data.loc[ob_mask, "close"],
+                mode="markers", name="Possible OB (heuristic)",
+                marker=dict(size=9, color="#CE93D8", symbol="square"),
+                customdata=chart_data.loc[ob_mask, "order_block_hint"],
+                hovertemplate="%{customdata}<br>Price: %{y:,.2f}<extra></extra>"
+            ))
 
     if show_ema20:
         fig.add_trace(go.Scatter(
@@ -683,7 +833,7 @@ def render_dashboard(active_symbol, active_interval, active_count):
             )
 
     # Signal levels are kept visually distinct and only appear for an actual setup.
-    if analysis["signal"] in ("BUY", "SELL"):
+    if show_entry_levels and analysis["signal"] in ("BUY", "SELL"):
         for label, price, color in [
             ("ENTRY", analysis["entry"], "#FFFFFF"),
             ("SL", analysis["sl"], "#FF5252"),
@@ -697,7 +847,7 @@ def render_dashboard(active_symbol, active_interval, active_count):
             )
 
     fig.update_layout(
-        height=560, autosize=True, template="plotly_dark", dragmode="pan",
+        height=640, autosize=True, template="plotly_dark", dragmode="pan",
         hovermode="x unified", margin=dict(l=8, r=12, t=28, b=28),
         legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom",
                     font=dict(size=10)),
@@ -792,7 +942,8 @@ def render_dashboard(active_symbol, active_interval, active_count):
 
     # 18. Elliott Wave study notes
     with st.expander("Elliott Wave – අධ්‍යයන සටහන"):
-        st.write("Elliott Wave ගණනය ස්වයංක්‍රීයව විශ්වාසදායක ලෙස තීරණය කිරීම අපහසුය. මෙම සංස්කරණය Wave ලේබල් බලෙන් නොදමයි.")
+        st.write("Chart එකේ Elliott Wave Tick කළ විට confirmed swing points මත නීති පරීක්ෂා කළ candidate 1–5 / ABC රටාවක් පමණක් පෙන්වයි. රටාව පැහැදිලි නැත්නම් Wave Unclear පෙන්වයි.")
+        st.write("මෙය Elliott Wave විශේෂඥ ගණනයකට සමාන නොවේ; Diagonal, complex correction සහ degree selection වැනි අවස්ථා සම්පූර්ණයෙන් හඳුනාගන්නේ නැත.")
         st.write("මූලික impulse නීති:")
         st.write("1. Wave 2, Wave 1 ආරම්භය ඉක්මවා ආපසු නොයයි.")
         st.write("2. Waves 1, 3, 5 අතර Wave 3 කෙටිම නොවිය යුතුය.")
