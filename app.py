@@ -830,13 +830,14 @@ c4.metric("Signal", analysis["signal"])
 # =========================================================
 # 14. MARKET CHART
 # =========================================================
+# 14. MARKET CHART
 
 st.subheader("Market Chart")
 
 chart_count = st.selectbox(
     "Chart Candles",
     [50, 100, 200],
-    index=1,
+    index=0,
     key="chart_candle_count"
 )
 
@@ -844,29 +845,47 @@ chart_data = market.tail(chart_count).copy()
 
 fig = go.Figure()
 
+# Candlesticks
 fig.add_trace(go.Candlestick(
     x=chart_data["time"],
     open=chart_data["open"],
     high=chart_data["high"],
     low=chart_data["low"],
     close=chart_data["close"],
-    name="Candles"
+    name="Candles",
+    increasing_line_color="#00C853",
+    decreasing_line_color="#FF1744",
+    hovertemplate=(
+        "Time: %{x|%Y-%m-%d %H:%M}<br>"
+        "Open: %{open:,.2f}<br>"
+        "High: %{high:,.2f}<br>"
+        "Low: %{low:,.2f}<br>"
+        "Close: %{close:,.2f}"
+        "<extra></extra>"
+    )
 ))
 
+# EMA 20
 fig.add_trace(go.Scatter(
     x=chart_data["time"],
     y=chart_data["ema20"],
     name="EMA 20",
-    mode="lines"
+    mode="lines",
+    line=dict(color="#00B0FF", width=2),
+    hovertemplate="EMA 20: %{y:,.2f}<extra></extra>"
 ))
 
+# EMA 50
 fig.add_trace(go.Scatter(
     x=chart_data["time"],
     y=chart_data["ema50"],
     name="EMA 50",
-    mode="lines"
+    mode="lines",
+    line=dict(color="#FF9100", width=2),
+    hovertemplate="EMA 50: %{y:,.2f}<extra></extra>"
 ))
 
+# Swing High / Low
 sw_high = chart_data.dropna(subset=["swing_high"])
 sw_low = chart_data.dropna(subset=["swing_low"])
 
@@ -876,7 +895,12 @@ if not sw_high.empty:
         y=sw_high["swing_high"],
         name="Swing High",
         mode="markers",
-        marker=dict(symbol="triangle-down", size=9)
+        marker=dict(
+            symbol="triangle-down",
+            size=7,
+            color="#FF1744"
+        ),
+        hovertemplate="Swing High: %{y:,.2f}<extra></extra>"
     ))
 
 if not sw_low.empty:
@@ -885,29 +909,48 @@ if not sw_low.empty:
         y=sw_low["swing_low"],
         name="Swing Low",
         mode="markers",
-        marker=dict(symbol="triangle-up", size=9)
+        marker=dict(
+            symbol="triangle-up",
+            size=7,
+            color="#00C853"
+        ),
+        hovertemplate="Swing Low: %{y:,.2f}<extra></extra>"
     ))
+
+# Candle spacing
+candle_duration = pd.Timedelta(active_interval)
+half_candle = candle_duration / 2
 
 fig.update_layout(
     height=550,
     autosize=True,
     dragmode="pan",
-    hovermode="x unified",
-    xaxis_rangeslider_visible=False,
-    margin=dict(l=10, r=10, t=40, b=30),
-    legend=dict(orientation="h", y=1.08),
+    hovermode="closest",
+    margin=dict(l=10, r=10, t=90, b=35),
+
+    legend=dict(
+        orientation="h",
+        y=1.12,
+        yanchor="bottom",
+        x=0,
+        xanchor="left"
+    ),
+
     xaxis=dict(
         range=[
-            chart_data["time"].iloc[0],
-            chart_data["time"].iloc[-1]
-            + pd.Timedelta(active_interval)
+            chart_data["time"].iloc[0] - half_candle,
+            chart_data["time"].iloc[-1] + half_candle
         ],
-        automargin=True
+        automargin=True,
+        rangeslider=dict(visible=False)
     ),
+
     yaxis=dict(
         title="Price",
         side="right",
-        autorange=True
+        autorange=True,
+        tickformat=",.2f",
+        automargin=True
     )
 )
 
@@ -917,9 +960,12 @@ st.plotly_chart(
     config={
         "responsive": True,
         "displayModeBar": True,
-        "displaylogo": False
+        "displaylogo": False,
+        "scrollZoom": False
     },
     key="namal_market_chart"
+)
+
 )
 
 # =========================================================
